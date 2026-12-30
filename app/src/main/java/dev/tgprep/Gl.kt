@@ -16,8 +16,8 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.math.min
 
-/** GLES 3 context bound to the encoder's input surface. */
-class EglCore(encoderSurface: Surface) {
+/** GLES 3 context bound to the encoder or an offscreen preview buffer. */
+class EglCore(encoderSurface: Surface?, width: Int = 0, height: Int = 0) {
     private val display: EGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
     private val context: EGLContext
     private val surface: EGLSurface
@@ -25,22 +25,27 @@ class EglCore(encoderSurface: Surface) {
     init {
         val version = IntArray(2)
         check(EGL14.eglInitialize(display, version, 0, version, 1)) { "eglInitialize failed" }
-        val config = chooseConfig() ?: error("No recordable GLES 3 EGL config")
+        val config = chooseConfig(encoderSurface != null) ?: error("No recordable GLES 3 EGL config")
         context = EGL14.eglCreateContext(
             display, config, EGL14.EGL_NO_CONTEXT,
             intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0,
         )
         check(context != null && context != EGL14.EGL_NO_CONTEXT) { "eglCreateContext failed" }
-        surface = EGL14.eglCreateWindowSurface(display, config, encoderSurface, intArrayOf(EGL14.EGL_NONE), 0)
-        check(surface != EGL14.EGL_NO_SURFACE) { "eglCreateWindowSurface failed: 0x${Integer.toHexString(EGL14.eglGetError())}" }
+        surface = if (encoderSurface != null) {
+            EGL14.eglCreateWindowSurface(display, config, encoderSurface, intArrayOf(EGL14.EGL_NONE), 0)
+        } else {
+            EGL14.eglCreatePbufferSurface(display, config, intArrayOf(EGL14.EGL_WIDTH, width, EGL14.EGL_HEIGHT, height, EGL14.EGL_NONE), 0)
+        }
+        check(surface != EGL14.EGL_NO_SURFACE) { "EGL surface creation failed: 0x${Integer.toHexString(EGL14.eglGetError())}" }
         check(EGL14.eglMakeCurrent(display, surface, surface, context)) { "eglMakeCurrent failed" }
     }
 
-    private fun chooseConfig(): EGLConfig? {
+    private fun chooseConfig(recordable: Boolean): EGLConfig? {
         val attrs = intArrayOf(
             EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
             EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
-            EGL_RECORDABLE_ANDROID, 1,
+            EGL14.EGL_SURFACE_TYPE, if (recordable) EGL14.EGL_WINDOW_BIT else EGL14.EGL_PBUFFER_BIT,
+            if (recordable) EGL_RECORDABLE_ANDROID else EGL14.EGL_NONE, 1,
             EGL14.EGL_NONE,
         )
         val configs = arrayOfNulls<EGLConfig>(1)
@@ -100,7 +105,7 @@ class YuvTextures {
     private var checkedUpload = false
 
     /** Copy [image]'s planes into the textures. The image can be closed afterwards. */
-    fun upload(image: Image) {
+    fun upload(image: Image, preview: Boolean = false) {
         bytesPerSample = when (image.format) {
             ImageFormat.YUV_420_888 -> 1
             ImageFormat.YCBCR_P010 -> 2
@@ -111,24 +116,32 @@ class YuvTextures {
         width = image.width
         height = image.height
         crop = image.cropRect
+        // Bound the five-frame preview cache independently of camera resolution.
+        val step = if (preview) (maxOf(width, height) + 959) / 960 else 1
+        if (step > 1) {
+            width = (width + step - 1) / step
+            height = (height + step - 1) / step
+            crop = android.graphics.Rect(crop.left / step, crop.top / step, (crop.right + step - 1) / step, (crop.bottom + step - 1) / step)
+        }
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0)
         var reallocated = false
         image.planes.forEachIndexed { i, plane ->
-            val h = if (i == 0) image.height else (image.height + 1) / 2
+            val h = if (i == 0) height else (height + 1) / 2
+            val w = if (i == 0) width else (width + 1) / 2
             val ps = plane.pixelStride
             // Each plane goes up as raw bytes in an RGBA8 texture (4 bytes per texel) and the shader picks
             // the bytes it needs. RGBA8 is the one format every GPU and the emulator handle reliably.
             check(ps in 1..4 && ps >= bytesPerSample && plane.rowStride % 4 == 0) {
                 "Unsupported plane layout: pixelStride=$ps rowStride=${plane.rowStride}"
             }
-            pixelStrides[i] = ps
+            pixelStrides[i] = if (step == 1) ps else bytesPerSample
             val internal = GLES30.GL_RGBA8
             val format = GLES30.GL_RGBA
             val type = GLES30.GL_UNSIGNED_BYTE
             // The texture spans the whole row stride, so rows upload without GL_UNPACK_ROW_LENGTH (which
             // the emulator's GL encoder mis-sizes). The shader only reads the visible w x h part.
-            val texWidth = plane.rowStride / 4
+            val texWidth = if (step == 1) plane.rowStride / 4 else (w * bytesPerSample + 3) / 4
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ids[i])
             val a = allocated[i]
             if (a[0] != texWidth || a[1] != h || a[2] != internal) {
@@ -142,14 +155,25 @@ class YuvTextures {
             // Copy into our own buffer first: GL must not read the decoder's memory directly (on the
             // emulator that deadlocks), and the plane usually ends right after the last sample, so the
             // last row is shorter than the stride and gets zero-padded here.
-            val bytes = plane.rowStride * h
+            val bytes = texWidth * 4 * h
             if (staging.capacity() < bytes) staging = ByteBuffer.allocateDirect(bytes)
             staging.clear()
-            val src = plane.buffer.duplicate().apply {
-                position(0)
-                if (remaining() > bytes) limit(bytes)
+            val src = plane.buffer.duplicate().apply { position(0) }
+            if (step == 1) {
+                if (src.remaining() > bytes) src.limit(bytes)
+                staging.put(src)
+            } else {
+                // Pack decimated samples without converting P010 or relying on driver YUV sampling.
+                for (y in 0 until h) {
+                    staging.position(y * texWidth * 4)
+                    val row = y * step * plane.rowStride
+                    for (x in 0 until w) {
+                        val offset = row + x * step * ps
+                        staging.put(src.get(offset))
+                        if (bytesPerSample == 2) staging.put(src.get(offset + 1))
+                    }
+                }
             }
-            staging.put(src)
             while (staging.position() < bytes) staging.put(0)
             staging.flip()
             GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, texWidth, h, format, type, staging)
@@ -172,11 +196,16 @@ class Renderer(
     srcHeight: Int,
     private val outWidth: Int,
     private val outHeight: Int,
+    readback: Boolean = false,
 ) {
     private val program: Int = buildProgram(VERTEX, FRAGMENT_HEADER + FRAGMENT_COMMON).also { check(it != 0) { "Shader build failed" } }
     private val vertices: FloatBuffer
     private val aPos = GLES30.glGetAttribLocation(program, "aPos")
     private val aTex = GLES30.glGetAttribLocation(program, "aTex")
+    private val uLight = loc("uLight")
+    private val uColor = loc("uColor")
+    private val uDetail = loc("uDetail")
+    private val uTone = loc("uTone")
     private val uCrop = loc("uCrop")
     private val uLumaSize = loc("uLumaSize")
     private val uChromaSize = loc("uChromaSize")
@@ -204,7 +233,7 @@ class Renderer(
                 270 -> floatArrayOf(t, 1f - s)
                 else -> floatArrayOf(s, t)
             }
-            data[i * 4] = pos[i][0]; data[i * 4 + 1] = pos[i][1]; data[i * 4 + 2] = src[0]; data[i * 4 + 3] = src[1]
+            data[i * 4] = pos[i][0]; data[i * 4 + 1] = if (readback) -pos[i][1] else pos[i][1]; data[i * 4 + 2] = src[0]; data[i * 4 + 3] = src[1]
         }
         vertices = ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().put(data)
 
@@ -222,13 +251,19 @@ class Renderer(
         GLES30.glUniform1i(loc("sU"), 1)
         GLES30.glUniform1i(loc("sV"), 2)
         GLES30.glUniform1i(loc("uTransfer"), color.transfer.ordinal)
+        GLES30.glUniform1i(loc("uWideSdr"), if (color.transfer == Transfer.SDR && color.standard == MediaFormat.COLOR_STANDARD_BT2020) 1 else 0)
         GLES30.glUniform1f(loc("uSrcPeak"), color.peakNits)
         GLES30.glUniform2f(loc("uTap"), tapX, tapY)
     }
 
-    fun draw(frame: YuvTextures) {
-        GLES30.glViewport(0, 0, outWidth, outHeight)
+    fun draw(frame: YuvTextures, grade: Grade, width: Int = outWidth, height: Int = outHeight) {
+        GLES30.glViewport(0, 0, width, height)
         GLES30.glUseProgram(program)
+        fun amount(control: Control) = grade[control] / 100f
+        GLES30.glUniform2f(uTone, amount(Control.White), amount(Control.Knee))
+        GLES30.glUniform4f(uLight, grade[Control.Exposure] / 10f, amount(Control.Contrast), amount(Control.Highlights), amount(Control.Shadows))
+        GLES30.glUniform4f(uColor, amount(Control.Temperature), amount(Control.Tint), amount(Control.Saturation), amount(Control.Vibrance))
+        GLES30.glUniform2f(uDetail, amount(Control.Sharpness), amount(Control.BlackPoint))
         for (i in 0 until 3) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + i)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, frame.ids[i])
@@ -408,8 +443,8 @@ vec3 signalAt(vec2 uv) {
         /**
          * HDR→SDR conversion:
          * 1. HLG (what phone cameras record): scene-light conversion. Undo the HLG OETF to get scene
-         *    light, scale it so HLG reference white (75% signal) lands at [HLG_WHITE] linear, and
-         *    compress luminance above [SHOULDER] with a smooth exponential shoulder. This keeps sky and
+         *    light, scale it so HLG reference white (75% signal) lands at the selected linear level, and
+         *    compress luminance above the selected knee with a smooth exponential shoulder. This keeps sky and
          *    cloud structure, which a display-light mapping to a 203-nit target flattened to white, and
          *    skips the HLG system gamma (1.2), which made shadows too dark on SDR screens.
          *    PQ: decode to nits and compress with the ITU-R BT.2390 EETF to a 203-nit target.
@@ -422,13 +457,16 @@ vec3 signalAt(vec2 uv) {
          */
         private const val FRAGMENT_COMMON = """
 uniform int uTransfer;   // 0 = SDR, 1 = HLG, 2 = PQ
+uniform bool uWideSdr;
 uniform float uSrcPeak;  // PQ content peak, nits
 uniform vec2 uTap;       // 2x2 tap offset in texture units, 0 = single tap
 
 const float SDR_WHITE = 203.0;
-const float HLG_WHITE = 0.62;           // linear SDR level for HLG reference white (75% signal)
+uniform vec4 uLight; // exposure (stops), contrast, highlights, shadows
+uniform vec4 uColor; // temperature, tint, saturation, vibrance
+uniform vec2 uDetail; // sharpening strength, black point
+uniform vec2 uTone; // HLG reference white and highlight knee, linear SDR
 const float HLG_75_SCENE = 0.26496256;  // HLG inverse OETF of 0.75
-const float SHOULDER = 0.55;            // linear luminance where highlight compression starts
 const vec3 K2020 = vec3(0.2627, 0.6780, 0.0593);
 const vec3 K709 = vec3(0.2126, 0.7152, 0.0722);
 const mat3 BT2020_TO_BT709 = mat3(
@@ -466,21 +504,30 @@ float eetf(float nits, float srcPeak) {
     return pqToNits(e * srcPq);
 }
 
-// Smooth highlight shoulder: identity below SHOULDER, then approaches 1 with matching slope.
+// Smooth highlight shoulder: identity below the knee, then approaches 1 with matching slope.
 float shoulder(float y) {
-    return y <= SHOULDER ? y : SHOULDER + (1.0 - SHOULDER) * (1.0 - exp(-(y - SHOULDER) / (1.0 - SHOULDER)));
+    float knee = uTone.y;
+    return y <= knee ? y : knee + (1.0 - knee) * (1.0 - exp(-(y - knee) / (1.0 - knee)));
 }
 
-// HDR signal (BT.2020 R'G'B') -> linear BT.709 relative to SDR white, in [0, 1].
-vec3 hdrToSdrLinear(vec3 sig) {
+vec3 sdrLinear(vec3 s) {
+    return mix(s / 4.5, pow((s + 0.099) / 1.099, vec3(1.0 / 0.45)), step(0.081, s)) * exp2(uLight.x);
+}
+
+// BT.2020 R'G'B' -> linear BT.709 relative to SDR white, in [0, 1].
+vec3 toSdrLinear(vec3 sig) {
     vec3 rel;  // linear BT.2020, relative to SDR white
-    if (uTransfer == 1) {
+    if (uWideSdr) {
+        // Undo the SDR transfer before converting primaries, without HDR tone mapping.
+        rel = sdrLinear(sig);
+    } else if (uTransfer == 1) {
         vec3 scene = vec3(hlgInverseOetf(sig.r), hlgInverseOetf(sig.g), hlgInverseOetf(sig.b));
-        rel = scene * (HLG_WHITE / HLG_75_SCENE);
+        rel = scene * (uTone.x / HLG_75_SCENE) * exp2(uLight.x);
         float y = dot(K2020, rel);
         if (y > 0.0) rel *= shoulder(y) / y;
     } else {
         vec3 nits = vec3(pqToNits(sig.r), pqToNits(sig.g), pqToNits(sig.b));
+        nits *= exp2(uLight.x);
         float y = dot(K2020, nits);
         if (y > 0.0) nits *= eetf(y, uSrcPeak) / y;
         rel = nits / SDR_WHITE;
@@ -496,7 +543,37 @@ vec3 hdrToSdrLinear(vec3 sig) {
 
 vec3 pixel(vec2 uv) {
     vec3 s = signalAt(uv);
-    return uTransfer == 0 ? s : hdrToSdrLinear(s);
+    if (uTransfer == 0 && !uWideSdr) {
+        if (uLight.x == 0.0) return s;
+        return sdrLinear(s);
+    }
+    return toSdrLinear(s);
+}
+
+// A luma-only unsharp mask avoids four extra color conversions per downsampling tap.
+float detail(vec2 uv) {
+    ivec2 p = ivec2(uCrop.xy + uv * uCrop.zw);
+    float center = fetch(sY, uPixelStride.x, p, uLumaSize);
+    float blur = 0.25 * (
+        fetch(sY, uPixelStride.x, p + ivec2(1, 0), uLumaSize) +
+        fetch(sY, uPixelStride.x, p - ivec2(1, 0), uLumaSize) +
+        fetch(sY, uPixelStride.x, p + ivec2(0, 1), uLumaSize) +
+        fetch(sY, uPixelStride.x, p - ivec2(0, 1), uLumaSize));
+    return clamp((center - blur) * uYuvToRgb[0].x, -0.12, 0.12);
+}
+
+// Grade in display signal space, keeping the endpoints fixed for tonal adjustments.
+vec3 gradeSignal(vec3 c) {
+    c = max(vec3(0.0), c - 0.12 * uDetail.y * (1.0 - c));
+    float y = dot(K709, c);
+    float lift = mix(uLight.w, uLight.z, smoothstep(0.25, 0.75, y));
+    // Apply the two monotone curves in sequence so extreme combinations cannot invert tones.
+    float adjusted = y + 0.55 * y * (1.0 - y) * lift;
+    c += adjusted - y + 1.8 * uLight.y * adjusted * (1.0 - adjusted) * (adjusted - 0.5);
+    c *= 1.0 + vec3(0.17, 0.0, -0.17) * uColor.x + vec3(0.06, -0.12, 0.06) * uColor.y;
+    float chroma = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+    float vibrance = uColor.w * (1.0 - clamp(chroma, 0.0, 1.0));
+    return mix(vec3(dot(K709, c)), c, (1.0 + uColor.z) * (1.0 + vibrance));
 }
 
 void main() {
@@ -507,8 +584,12 @@ void main() {
     } else {
         c = pixel(vTex);
     }
-    if (uTransfer != 0) {
+    if (uTransfer != 0 || uWideSdr || uLight.x != 0.0) {
         c = mix(4.5 * c, 1.099 * pow(c, vec3(0.45)) - 0.099, step(0.018, c));
+    }
+    if (uDetail.x > 0.0) c += uDetail.x * detail(vTex);
+    c = gradeSignal(clamp(c, 0.0, 1.0));
+    if (uTransfer != 0 || uWideSdr) {
         float n = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
         c = clamp(c + (n - 0.5) / 255.0, 0.0, 1.0);
     }

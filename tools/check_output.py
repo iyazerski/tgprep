@@ -66,7 +66,10 @@ def main() -> None:
         "no rotation metadata": rotation == 0,
         "long side <= 1920": max(w, h) <= 1920,
         "8-bit yuv420p": s.get("pix_fmt") == "yuv420p",
-        "tagged bt709": s.get("color_primaries") == "bt709" and s.get("color_transfer") == "bt709",
+        "BT.709 primaries, transfer and matrix": all(
+            s.get(key) == "bt709" for key in ("color_primaries", "color_transfer", "color_space")
+        ),
+        "limited range": s.get("color_range") == "tv",
     }
     for name, ok in checks.items():
         print(

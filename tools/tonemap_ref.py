@@ -2,7 +2,7 @@
 
 import numpy as np
 
-HLG_WHITE = 0.62
+HLG_WHITE = 0.55
 SHOULDER = 0.55
 K2020 = np.array([0.2627, 0.6780, 0.0593])
 K709 = np.array([0.2126, 0.7152, 0.0722])

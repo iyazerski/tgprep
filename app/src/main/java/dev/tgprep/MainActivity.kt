@@ -97,6 +97,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -254,11 +255,12 @@ class MainActivity : ComponentActivity() {
         val shareFile = File(OutputProvider.outputDir(this), "${base}_TG.mp4")
         val out = if (needsFullCopy) File(OutputProvider.outputDir(this), "${base}_TG.full.mp4") else shareFile
         OutputProvider.prune(this, keep = setOf(shareFile, out))
-        val optimizer = Optimizer(this, uri)
+        val prefs = getPreferences(MODE_PRIVATE)
+        val optimizer = Optimizer(this, uri, Appearance.load(prefs).grade)
         progress = 0f
         stage = Stage.Optimizing(video, optimizer)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val plan = optimizer.plan(info)
+        val plan = info.plan(OutputSettings.load(prefs))
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -452,6 +454,33 @@ class MainActivity : ComponentActivity() {
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 UpdateProgress(updating)
+                val ready = stage as? Stage.Ready
+                if (ready != null) {
+                    key(ready.video) {
+                        val prefs = getPreferences(MODE_PRIVATE)
+                        var editing by remember { mutableStateOf(false) }
+                        var quality by remember { mutableStateOf(false) }
+                        var preset by remember { mutableStateOf(Appearance.load(prefs).selected) }
+                        var output by remember { mutableStateOf(OutputSettings.load(prefs)) }
+                        MainButton(stringResource(R.string.tone_title, presetLabel(preset)), R.drawable.sym_movie, tonal = true) { editing = true }
+                        MainButton(stringResource(R.string.output_quality) + ": " + stringResource(output.quality.label),
+                            R.drawable.sym_video_library, tonal = true) { quality = true }
+                        if (editing) {
+                            ToneEditor(ready.video.uri, ready.video.info, prefs, { editing = false }) { image ->
+                                if (image != null) thumbnail = image
+                                preset = Appearance.load(prefs).selected
+                                editing = false
+                            }
+                        }
+                        if (quality) {
+                            QualityEditor(ready.video.info, output, { quality = false }) {
+                                it.save(prefs)
+                                output = it
+                                quality = false
+                            }
+                        }
+                    }
+                }
                 Hero(heroView(stage), thumbnail, progress.takeIf { stage is Stage.Optimizing })
             }
         }
