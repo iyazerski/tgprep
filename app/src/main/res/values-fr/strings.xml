@@ -47,4 +47,12 @@
     <string name="update_confirm_failed">Impossible d\'ouvrir la confirmation de mise à jour. Rouvrez TG Prep et réessayez.</string>
     <string name="install_failed">Échec de la mise à jour\u00a0: %1$s</string>
     <string name="install_unknown_error">erreur inconnue</string>
+    <string name="tone_title">Tonalité HLG : %1$s</string>
+    <string name="tone_soft">Doux</string>
+    <string name="tone_classic">Classique</string>
+    <string name="tone_bright">Clair</string>
+    <string name="tone_white">Luminosité</string>
+    <string name="tone_knee">Seuil de compression des hautes lumières</string>
+    <string name="tone_reset">Réinitialiser le préréglage</string>
+    <string name="tone_unavailable">Aperçu indisponible</string>
 </resources>

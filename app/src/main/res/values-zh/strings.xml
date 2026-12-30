@@ -47,4 +47,12 @@
     <string name="update_confirm_failed">无法打开更新确认界面。请重新打开 TG Prep 后再试。</string>
     <string name="install_failed">更新失败：%1$s</string>
     <string name="install_unknown_error">未知错误</string>
+    <string name="tone_title">HLG 色调：%1$s</string>
+    <string name="tone_soft">柔和</string>
+    <string name="tone_classic">经典</string>
+    <string name="tone_bright">明亮</string>
+    <string name="tone_white">亮度</string>
+    <string name="tone_knee">高光压缩起点</string>
+    <string name="tone_reset">重置预设</string>
+    <string name="tone_unavailable">无法预览</string>
 </resources>

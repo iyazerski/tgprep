@@ -56,4 +56,12 @@
     <string name="update_confirm_failed">Couldn\'t open the update confirmation. Reopen TG Prep and try again.</string>
     <string name="install_failed">Update failed: %1$s</string>
     <string name="install_unknown_error">unknown error</string>
+    <string name="tone_title">HLG tone: %1$s</string>
+    <string name="tone_soft">Soft</string>
+    <string name="tone_classic">Classic</string>
+    <string name="tone_bright">Bright</string>
+    <string name="tone_white">Brightness</string>
+    <string name="tone_knee">Highlight compression starts at</string>
+    <string name="tone_reset">Reset preset</string>
+    <string name="tone_unavailable">Preview unavailable</string>
 </resources>

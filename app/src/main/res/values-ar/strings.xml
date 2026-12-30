@@ -47,4 +47,12 @@
     <string name="update_confirm_failed">تعذّر فتح تأكيد التحديث. أعد فتح TG Prep وحاول مرة أخرى.</string>
     <string name="install_failed">فشل التحديث: %1$s</string>
     <string name="install_unknown_error">خطأ غير معروف</string>
+    <string name="tone_title">درجة HLG: %1$s</string>
+    <string name="tone_soft">ناعم</string>
+    <string name="tone_classic">كلاسيكي</string>
+    <string name="tone_bright">ساطع</string>
+    <string name="tone_white">السطوع</string>
+    <string name="tone_knee">بداية ضغط المناطق الساطعة</string>
+    <string name="tone_reset">إعادة ضبط الإعداد المسبق</string>
+    <string name="tone_unavailable">المعاينة غير متاحة</string>
 </resources>

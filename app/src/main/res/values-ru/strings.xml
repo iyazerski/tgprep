@@ -47,4 +47,12 @@
     <string name="update_confirm_failed">Не удалось открыть подтверждение обновления. Откройте TG Prep снова и повторите попытку.</string>
     <string name="install_failed">Не удалось установить обновление: %1$s</string>
     <string name="install_unknown_error">неизвестная ошибка</string>
+    <string name="tone_title">Тон HLG: %1$s</string>
+    <string name="tone_soft">Мягкий</string>
+    <string name="tone_classic">Классический</string>
+    <string name="tone_bright">Яркий</string>
+    <string name="tone_white">Яркость</string>
+    <string name="tone_knee">Порог сжатия светлых тонов</string>
+    <string name="tone_reset">Сбросить настройки профиля</string>
+    <string name="tone_unavailable">Предпросмотр недоступен</string>
 </resources>

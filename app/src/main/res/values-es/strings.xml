@@ -47,4 +47,12 @@
     <string name="update_confirm_failed">No se pudo abrir la confirmación de la actualización. Vuelve a abrir TG Prep e inténtalo de nuevo.</string>
     <string name="install_failed">Falló la actualización: %1$s</string>
     <string name="install_unknown_error">error desconocido</string>
+    <string name="tone_title">Tono HLG: %1$s</string>
+    <string name="tone_soft">Suave</string>
+    <string name="tone_classic">Clásico</string>
+    <string name="tone_bright">Claro</string>
+    <string name="tone_white">Brillo</string>
+    <string name="tone_knee">Comprimir luces desde</string>
+    <string name="tone_reset">Restablecer preajuste</string>
+    <string name="tone_unavailable">Vista previa no disponible</string>
 </resources>

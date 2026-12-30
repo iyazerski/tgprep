@@ -72,7 +72,7 @@ data class SourceInfo(
 /** Output decisions derived from the source. */
 data class Plan(val width: Int, val height: Int, val fps: Int, val frameIntervalUs: Long, val bitrate: Int)
 
-class Optimizer(private val context: Context, private val source: Uri) {
+class Optimizer(private val context: Context, private val source: Uri, private val tone: HlgTone = HlgTone()) {
 
     @Volatile var cancelled = false
 
@@ -161,15 +161,19 @@ class Optimizer(private val context: Context, private val source: Uri) {
         keepLocation: Boolean = true,
         onProgress: (Float) -> Unit,
     ): String {
+        val report = withDecoderRetry(info) { skip -> attempt(info, plan, output, keepLocation, onProgress, skip) }
+        info.createdMs?.let { Mp4Meta.setCreationTime(output, it) }
+        return report
+    }
+
+    private inline fun <T> withDecoderRetry(info: SourceInfo, block: (Set<String>) -> T): T {
         // Some decoders accept the configuration but fail on the first samples (e.g. 10-bit HEVC on
         // weak decoders). Retry with the next candidate when nothing has been produced yet.
         val skip = mutableSetOf<String>()
         var firstFailure: Throwable? = null
         while (true) {
             try {
-                val report = attempt(info, plan, output, keepLocation, onProgress, skip)
-                info.createdMs?.let { Mp4Meta.setCreationTime(output, it) }
-                return report
+                return block(skip)
             } catch (e: DecoderStartFailure) {
                 Log.w("Decoder ${e.decoder} failed before the first frame: ${e.cause}")
                 if (firstFailure == null) firstFailure = e.cause
@@ -178,6 +182,57 @@ class Optimizer(private val context: Context, private val source: Uri) {
                 if (skip.isEmpty()) throw e
                 throw allDecodersFailed(info, skip, firstFailure)
             }
+        }
+    }
+
+    private fun queueSample(dec: MediaCodec, index: Int, source: MediaExtractor): Boolean {
+        val size = source.readSampleData(dec.getInputBuffer(index)!!, 0)
+        if (size < 0) {
+            dec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            return false
+        }
+        dec.queueInputBuffer(index, 0, size, source.sampleTime, 0)
+        source.advance()
+        return true
+    }
+
+    /** Upload once so the editor can redraw without holding a hardware decoder. */
+    fun firstFrame(info: SourceInfo, frame: YuvTextures): ColorSetup = withDecoderRetry(info) { skip ->
+        val extractor = MediaExtractor()
+        try {
+            openSource(extractor)
+            val track = findTrack(extractor, "video/")!!
+            extractor.selectTrack(track)
+            val (dec, _) = createDecoder(extractor.getTrackFormat(track), info, skip)
+            try {
+                dec.start()
+                val buffer = MediaCodec.BufferInfo()
+                var eos = false
+                val deadline = android.os.SystemClock.elapsedRealtime() + 5000
+                while (!cancelled && android.os.SystemClock.elapsedRealtime() < deadline) {
+                    if (!eos) {
+                        val input = dec.dequeueInputBuffer(0)
+                        if (input >= 0) eos = !queueSample(dec, input, extractor)
+                    }
+                    val output = dec.dequeueOutputBuffer(buffer, TIMEOUT_US)
+                    if (output < 0) continue
+                    if (buffer.size > 0) {
+                        val color = resolveColor(info, dec.outputFormat)
+                        checkNotNull(dec.getOutputImage(output)).use { frame.upload(it) }
+                        return@withDecoderRetry color
+                    }
+                    dec.releaseOutputBuffer(output, false)
+                    if (buffer.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+                }
+                error("No preview frame")
+            } catch (e: Exception) {
+                if (cancelled) throw e
+                throw DecoderStartFailure(dec.name, e)
+            } finally {
+                dec.release()
+            }
+        } finally {
+            extractor.release()
         }
     }
 
@@ -286,16 +341,8 @@ class Optimizer(private val context: Context, private val source: Uri) {
                     val idx = dec.dequeueInputBuffer(0)
                     if (idx >= 0) {
                         progressed = true
-                        val buf = dec.getInputBuffer(idx)!!
-                        val size = videoExtractor.readSampleData(buf, 0)
-                        if (size < 0) {
-                            dec.queueInputBuffer(idx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            dec.queueInputBuffer(idx, 0, size, videoExtractor.sampleTime, 0)
-                            videoExtractor.advance()
-                            sourceSamples++
-                        }
+                        inputDone = !queueSample(dec, idx, videoExtractor)
+                        if (!inputDone) sourceSamples++
                     }
                 }
 
@@ -362,7 +409,7 @@ class Optimizer(private val context: Context, private val source: Uri) {
                                 image.close()
                             }
                             if (frames == 0) sampling = "${yuv.bitDepth}-bit ${if (yuv.bitDepth == 10) "P010" else "YUV 4:2:0"}, YUV→RGB in shader"
-                            renderer.draw(yuv)
+                            renderer.draw(yuv, tone)
                             egl.swap(pts)
                             lastKeptUs = pts
                             frames++
@@ -400,6 +447,7 @@ class Optimizer(private val context: Context, private val source: Uri) {
                 append("Decoder: $decoderNote\n")
                 append("Encoder: $encoderName → $producedProfile\n")
                 append("Decoded as: ${c.transfer} · ${standardName(c.standard)} · ${if (c.fullRange) "full" else "limited"}")
+                if (c.transfer == Transfer.HLG) append(" · white ${tone.white}% · knee ${tone.knee}%")
                 if (c.transfer == Transfer.PQ) append(" · peak ${c.peakNits.toInt()} nits")
                 append("\nSampling: $sampling")
             }

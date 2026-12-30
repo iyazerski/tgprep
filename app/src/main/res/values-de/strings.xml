@@ -47,4 +47,12 @@
     <string name="update_confirm_failed">Die Update-Bestätigung konnte nicht geöffnet werden. Öffne TG Prep erneut und versuche es noch einmal.</string>
     <string name="install_failed">Update fehlgeschlagen: %1$s</string>
     <string name="install_unknown_error">unbekannter Fehler</string>
+    <string name="tone_title">HLG-Tonwerte: %1$s</string>
+    <string name="tone_soft">Sanft</string>
+    <string name="tone_classic">Klassisch</string>
+    <string name="tone_bright">Hell</string>
+    <string name="tone_white">Helligkeit</string>
+    <string name="tone_knee">Lichterkompression ab</string>
+    <string name="tone_reset">Voreinstellung zurücksetzen</string>
+    <string name="tone_unavailable">Vorschau nicht verfügbar</string>
 </resources>

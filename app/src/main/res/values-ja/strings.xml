@@ -47,4 +47,12 @@
     <string name="update_confirm_failed">アップデートの確認画面を開けませんでした。TG Prep を開き直して、もう一度お試しください。</string>
     <string name="install_failed">アップデートに失敗しました：%1$s</string>
     <string name="install_unknown_error">不明なエラー</string>
+    <string name="tone_title">HLG トーン: %1$s</string>
+    <string name="tone_soft">ソフト</string>
+    <string name="tone_classic">クラシック</string>
+    <string name="tone_bright">明るめ</string>
+    <string name="tone_white">明るさ</string>
+    <string name="tone_knee">ハイライト圧縮の開始点</string>
+    <string name="tone_reset">プリセットをリセット</string>
+    <string name="tone_unavailable">プレビューを表示できません</string>
 </resources>

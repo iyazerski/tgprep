@@ -16,8 +16,8 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.math.min
 
-/** GLES 3 context bound to the encoder's input surface. */
-class EglCore(encoderSurface: Surface) {
+/** GLES 3 context bound to the encoder or an offscreen preview buffer. */
+class EglCore(encoderSurface: Surface?, width: Int = 0, height: Int = 0) {
     private val display: EGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
     private val context: EGLContext
     private val surface: EGLSurface
@@ -25,22 +25,27 @@ class EglCore(encoderSurface: Surface) {
     init {
         val version = IntArray(2)
         check(EGL14.eglInitialize(display, version, 0, version, 1)) { "eglInitialize failed" }
-        val config = chooseConfig() ?: error("No recordable GLES 3 EGL config")
+        val config = chooseConfig(encoderSurface != null) ?: error("No recordable GLES 3 EGL config")
         context = EGL14.eglCreateContext(
             display, config, EGL14.EGL_NO_CONTEXT,
             intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0,
         )
         check(context != null && context != EGL14.EGL_NO_CONTEXT) { "eglCreateContext failed" }
-        surface = EGL14.eglCreateWindowSurface(display, config, encoderSurface, intArrayOf(EGL14.EGL_NONE), 0)
-        check(surface != EGL14.EGL_NO_SURFACE) { "eglCreateWindowSurface failed: 0x${Integer.toHexString(EGL14.eglGetError())}" }
+        surface = if (encoderSurface != null) {
+            EGL14.eglCreateWindowSurface(display, config, encoderSurface, intArrayOf(EGL14.EGL_NONE), 0)
+        } else {
+            EGL14.eglCreatePbufferSurface(display, config, intArrayOf(EGL14.EGL_WIDTH, width, EGL14.EGL_HEIGHT, height, EGL14.EGL_NONE), 0)
+        }
+        check(surface != EGL14.EGL_NO_SURFACE) { "EGL surface creation failed: 0x${Integer.toHexString(EGL14.eglGetError())}" }
         check(EGL14.eglMakeCurrent(display, surface, surface, context)) { "eglMakeCurrent failed" }
     }
 
-    private fun chooseConfig(): EGLConfig? {
+    private fun chooseConfig(recordable: Boolean): EGLConfig? {
         val attrs = intArrayOf(
             EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
             EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
-            EGL_RECORDABLE_ANDROID, 1,
+            EGL14.EGL_SURFACE_TYPE, if (recordable) EGL14.EGL_WINDOW_BIT else EGL14.EGL_PBUFFER_BIT,
+            if (recordable) EGL_RECORDABLE_ANDROID else EGL14.EGL_NONE, 1,
             EGL14.EGL_NONE,
         )
         val configs = arrayOfNulls<EGLConfig>(1)
@@ -172,11 +177,13 @@ class Renderer(
     srcHeight: Int,
     private val outWidth: Int,
     private val outHeight: Int,
+    readback: Boolean = false,
 ) {
     private val program: Int = buildProgram(VERTEX, FRAGMENT_HEADER + FRAGMENT_COMMON).also { check(it != 0) { "Shader build failed" } }
     private val vertices: FloatBuffer
     private val aPos = GLES30.glGetAttribLocation(program, "aPos")
     private val aTex = GLES30.glGetAttribLocation(program, "aTex")
+    private val uTone = loc("uTone")
     private val uCrop = loc("uCrop")
     private val uLumaSize = loc("uLumaSize")
     private val uChromaSize = loc("uChromaSize")
@@ -204,7 +211,7 @@ class Renderer(
                 270 -> floatArrayOf(t, 1f - s)
                 else -> floatArrayOf(s, t)
             }
-            data[i * 4] = pos[i][0]; data[i * 4 + 1] = pos[i][1]; data[i * 4 + 2] = src[0]; data[i * 4 + 3] = src[1]
+            data[i * 4] = pos[i][0]; data[i * 4 + 1] = if (readback) -pos[i][1] else pos[i][1]; data[i * 4 + 2] = src[0]; data[i * 4 + 3] = src[1]
         }
         vertices = ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().put(data)
 
@@ -226,9 +233,10 @@ class Renderer(
         GLES30.glUniform2f(loc("uTap"), tapX, tapY)
     }
 
-    fun draw(frame: YuvTextures) {
+    fun draw(frame: YuvTextures, tone: HlgTone) {
         GLES30.glViewport(0, 0, outWidth, outHeight)
         GLES30.glUseProgram(program)
+        GLES30.glUniform2f(uTone, tone.white / 100f, tone.knee / 100f)
         for (i in 0 until 3) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + i)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, frame.ids[i])
@@ -408,8 +416,8 @@ vec3 signalAt(vec2 uv) {
         /**
          * HDR→SDR conversion:
          * 1. HLG (what phone cameras record): scene-light conversion. Undo the HLG OETF to get scene
-         *    light, scale it so HLG reference white (75% signal) lands at [HLG_WHITE] linear, and
-         *    compress luminance above [SHOULDER] with a smooth exponential shoulder. This keeps sky and
+         *    light, scale it so HLG reference white (75% signal) lands at the selected linear level, and
+         *    compress luminance above the selected knee with a smooth exponential shoulder. This keeps sky and
          *    cloud structure, which a display-light mapping to a 203-nit target flattened to white, and
          *    skips the HLG system gamma (1.2), which made shadows too dark on SDR screens.
          *    PQ: decode to nits and compress with the ITU-R BT.2390 EETF to a 203-nit target.
@@ -426,9 +434,8 @@ uniform float uSrcPeak;  // PQ content peak, nits
 uniform vec2 uTap;       // 2x2 tap offset in texture units, 0 = single tap
 
 const float SDR_WHITE = 203.0;
-const float HLG_WHITE = 0.55;           // linear SDR level for HLG reference white (75% signal)
+uniform vec2 uTone; // HLG reference white and highlight knee, linear SDR
 const float HLG_75_SCENE = 0.26496256;  // HLG inverse OETF of 0.75
-const float SHOULDER = 0.55;            // linear luminance where highlight compression starts
 const vec3 K2020 = vec3(0.2627, 0.6780, 0.0593);
 const vec3 K709 = vec3(0.2126, 0.7152, 0.0722);
 const mat3 BT2020_TO_BT709 = mat3(
@@ -466,9 +473,10 @@ float eetf(float nits, float srcPeak) {
     return pqToNits(e * srcPq);
 }
 
-// Smooth highlight shoulder: identity below SHOULDER, then approaches 1 with matching slope.
+// Smooth highlight shoulder: identity below the knee, then approaches 1 with matching slope.
 float shoulder(float y) {
-    return y <= SHOULDER ? y : SHOULDER + (1.0 - SHOULDER) * (1.0 - exp(-(y - SHOULDER) / (1.0 - SHOULDER)));
+    float knee = uTone.y;
+    return y <= knee ? y : knee + (1.0 - knee) * (1.0 - exp(-(y - knee) / (1.0 - knee)));
 }
 
 // HDR signal (BT.2020 R'G'B') -> linear BT.709 relative to SDR white, in [0, 1].
@@ -476,7 +484,7 @@ vec3 hdrToSdrLinear(vec3 sig) {
     vec3 rel;  // linear BT.2020, relative to SDR white
     if (uTransfer == 1) {
         vec3 scene = vec3(hlgInverseOetf(sig.r), hlgInverseOetf(sig.g), hlgInverseOetf(sig.b));
-        rel = scene * (HLG_WHITE / HLG_75_SCENE);
+        rel = scene * (uTone.x / HLG_75_SCENE);
         float y = dot(K2020, rel);
         if (y > 0.0) rel *= shoulder(y) / y;
     } else {

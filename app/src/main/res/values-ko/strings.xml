@@ -47,4 +47,12 @@
     <string name="update_confirm_failed">업데이트 확인 화면을 열 수 없습니다. TG Prep을 다시 열고 다시 시도하세요.</string>
     <string name="install_failed">업데이트 실패: %1$s</string>
     <string name="install_unknown_error">알 수 없는 오류</string>
+    <string name="tone_title">HLG 톤: %1$s</string>
+    <string name="tone_soft">부드럽게</string>
+    <string name="tone_classic">클래식</string>
+    <string name="tone_bright">밝게</string>
+    <string name="tone_white">밝기</string>
+    <string name="tone_knee">하이라이트 압축 시작점</string>
+    <string name="tone_reset">프리셋 초기화</string>
+    <string name="tone_unavailable">미리보기 불가</string>
 </resources>

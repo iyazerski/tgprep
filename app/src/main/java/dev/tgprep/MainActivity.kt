@@ -97,6 +97,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -254,7 +255,8 @@ class MainActivity : ComponentActivity() {
         val shareFile = File(OutputProvider.outputDir(this), "${base}_TG.mp4")
         val out = if (needsFullCopy) File(OutputProvider.outputDir(this), "${base}_TG.full.mp4") else shareFile
         OutputProvider.prune(this, keep = setOf(shareFile, out))
-        val optimizer = Optimizer(this, uri)
+        val prefs = getPreferences(MODE_PRIVATE)
+        val optimizer = Optimizer(this, uri, Preset.selected(prefs).load(prefs))
         progress = 0f
         stage = Stage.Optimizing(video, optimizer)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -452,6 +454,22 @@ class MainActivity : ComponentActivity() {
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 UpdateProgress(updating)
+                val ready = stage as? Stage.Ready
+                if (ready != null && ready.video.info.transfer == Transfer.HLG) {
+                    key(ready.video) {
+                        val prefs = getPreferences(MODE_PRIVATE)
+                        var editing by remember { mutableStateOf(false) }
+                        var preset by remember { mutableStateOf(Preset.selected(prefs)) }
+                        MainButton(stringResource(R.string.tone_title, stringResource(preset.label)), R.drawable.sym_movie, tonal = true) { editing = true }
+                        if (editing) {
+                            ToneEditor(ready.video.uri, ready.video.info, prefs, { editing = false }) { image ->
+                                thumbnail = image
+                                preset = Preset.selected(prefs)
+                                editing = false
+                            }
+                        }
+                    }
+                }
                 Hero(heroView(stage), thumbnail, progress.takeIf { stage is Stage.Optimizing })
             }
         }

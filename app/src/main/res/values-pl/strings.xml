@@ -47,4 +47,12 @@
     <string name="update_confirm_failed">Nie udało się otworzyć potwierdzenia aktualizacji. Otwórz TG Prep ponownie i spróbuj jeszcze raz.</string>
     <string name="install_failed">Aktualizacja nie powiodła się: %1$s</string>
     <string name="install_unknown_error">nieznany błąd</string>
+    <string name="tone_title">Tonacja HLG: %1$s</string>
+    <string name="tone_soft">Łagodna</string>
+    <string name="tone_classic">Klasyczna</string>
+    <string name="tone_bright">Jasna</string>
+    <string name="tone_white">Jasność</string>
+    <string name="tone_knee">Próg kompresji świateł</string>
+    <string name="tone_reset">Zresetuj profil</string>
+    <string name="tone_unavailable">Podgląd niedostępny</string>
 </resources>

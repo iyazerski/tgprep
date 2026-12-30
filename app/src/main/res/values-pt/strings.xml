@@ -47,4 +47,12 @@
     <string name="update_confirm_failed">Não foi possível abrir a confirmação da atualização. Abra o TG Prep de novo e tente outra vez.</string>
     <string name="install_failed">Falha na atualização: %1$s</string>
     <string name="install_unknown_error">erro desconhecido</string>
+    <string name="tone_title">Tom HLG: %1$s</string>
+    <string name="tone_soft">Suave</string>
+    <string name="tone_classic">Clássico</string>
+    <string name="tone_bright">Claro</string>
+    <string name="tone_white">Brilho</string>
+    <string name="tone_knee">Comprimir realces a partir de</string>
+    <string name="tone_reset">Redefinir predefinição</string>
+    <string name="tone_unavailable">Prévia indisponível</string>
 </resources>

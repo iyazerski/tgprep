@@ -11,6 +11,13 @@ asks you to allow TG Prep to install apps.
 Flow: Gallery → Share → **TG Prep**. The app optimizes the video right away and opens Telegram's
 chat picker with the result. In Telegram, pick the top quality (1080p) → send.
 
+To adjust HLG footage, open TG Prep directly, pick a video and tap **HLG tone**. The editor
+shows the first frame with the same tone mapping used for export. Choose **Soft** (default),
+**Classic** (previous look) or **Bright**. Brightness scales scene light. A lower highlight
+threshold starts compressing bright areas sooner. **Reset preset** restores just that preset.
+**OK** saves each preset's adjustments and uses the selected one for future HLG videos,
+including Gallery shares. SDR and PQ are unaffected.
+
 The screen is Material 3 Expressive (Jetpack Compose) in the wallpaper's colors, light or dark as the
 system is: a card with the preview and a badge that morphs with each step, a wavy progress bar,
 buttons that change shape when pressed, and spring motion. It only shows what matters to the user
@@ -92,7 +99,7 @@ app makes 1080p and you pick 1080p by hand.
     own conversion.
   - Applies the rotation and downscales (with 4 taps when shrinking a lot).
   - HLG (phone cameras): scene-light conversion. Inverse OETF to scene light, scaled so HLG
-    reference white (75% signal) lands at 55% linear, then a smooth exponential shoulder above
+    reference white (75% signal) defaults to 55% linear, then a smooth exponential shoulder above
     55% for highlights. An earlier display-light mapping (BT.2100 OOTF for 1000 nits, BT.2390 EETF
     to 203 nits) turned overcast skies flat white and made shadows too dark.
   - PQ: the EOTF with the mastering peak, then the BT.2390 EETF to 203-nit SDR white.
@@ -189,7 +196,7 @@ then sends a MediaStore `content://` URI with a read grant. File paths behave di
 metadata bugs. Run `adb shell pm grant dev.tgprep android.permission.ACCESS_MEDIA_LOCATION`
 once after installing.
 
-`make_hlg_test.py` makes a portrait HLG clip with known gray, color, and skin patches, a
+The patch checks assume the unmodified **Soft** preset. `make_hlg_test.py` makes a portrait HLG clip with known gray, color, and skin patches, a
 top-left orientation marker, rotation −90, and AAC audio. `tonemap_ref.py` computes the expected
 SDR values with the same math as the shader. `check_output.py` checks the passthrough rules
 and compares every patch, with a tolerance of 6 codes.
