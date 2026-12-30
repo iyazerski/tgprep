@@ -10,6 +10,8 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.yield
 import java.io.File
 import java.io.FileDescriptor
 import java.text.SimpleDateFormat
@@ -46,6 +48,7 @@ data class SourceInfo(
     val dvProfile: Int?,
     val dvCompatId: Int?,
     val audioMime: String?,
+    val audioBitrate: Int,
     /** Recording location (latitude, longitude) from the container, if any. */
     val location: Pair<Float, Float>?,
     /** Recording time from the container, Unix epoch milliseconds. */
@@ -72,6 +75,24 @@ data class SourceInfo(
 /** Output decisions derived from the source. */
 data class Plan(val width: Int, val height: Int, val fps: Int, val limitFps: Boolean, val bitrate: Int)
 
+fun SourceInfo.plan(settings: OutputSettings = OutputSettings()): Plan {
+    fun even(v: Float) = (v / 2f).roundToInt() * 2
+    val (dispW, dispH) = if (rotation % 180 != 0) height to width else width to height
+    // Telegram sends the file untouched only if its long side is <= 1920 (top quality preset).
+    val scale = min(1f, min(1920f / max(dispW, dispH).toFloat(), 1080f / min(dispW, dispH).toFloat()))
+    val w = even(dispW * scale)
+    val h = even(dispH * scale)
+    val ceiling = if (settings.cap30) 30f else 60f
+    val srcFps = if (fps > 1f) fps else 30f
+    val targetFps = min(srcFps, ceiling)
+    // Bits per pixel tuned for hardware H.264: ~11 Mbps at 1080p30, ~16 Mbps at 1080p60.
+    val fpsWeight = if (targetFps <= 30f) targetFps else 30f * sqrt(targetFps / 30f)
+    var targetBitrate = (w.toLong() * h * fpsWeight * settings.quality.bitsPerPixel).toInt().coerceAtLeast(1_500_000)
+    // Never inflate an already-H.264 source.
+    if (mime == MediaFormat.MIMETYPE_VIDEO_AVC && bitrate > 0) targetBitrate = min(targetBitrate, bitrate)
+    return Plan(w, h, targetFps.roundToInt(), srcFps > ceiling, targetBitrate)
+}
+
 /** Keep the first sample in each output interval. Empty intervals stay empty across capture gaps. */
 internal class FrameGrid(private val fps: Int) {
     private var origin = Long.MIN_VALUE
@@ -87,7 +108,7 @@ internal class FrameGrid(private val fps: Int) {
     }
 }
 
-class Optimizer(private val context: Context, private val source: Uri, private val tone: HlgTone = HlgTone()) {
+class Optimizer(private val context: Context, private val source: Uri, private val grade: Grade = Grade()) {
 
     @Volatile var cancelled = false
 
@@ -144,6 +165,7 @@ class Optimizer(private val context: Context, private val source: Uri, private v
                 peakNits = f.getByteBuffer(MediaFormat.KEY_HDR_STATIC_INFO)?.let(::parsePeakNits) ?: 1000f,
                 dvProfile = dvProfile,
                 dvCompatId = dv?.second,
+                audioBitrate = a?.let { extractor.getTrackFormat(it).intOrNull(MediaFormat.KEY_BIT_RATE) ?: 128_000 } ?: 0,
                 audioMime = a?.let { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME) },
                 location = location,
                 createdMs = createdMs,
@@ -151,23 +173,6 @@ class Optimizer(private val context: Context, private val source: Uri, private v
         } finally {
             extractor.release()
         }
-    }
-
-    fun plan(info: SourceInfo): Plan {
-        val (dispW, dispH) = if (info.rotation % 180 != 0) info.height to info.width else info.width to info.height
-        // Telegram sends the file untouched only if its long side is <= 1920 (top quality preset).
-        val scale = min(1f, min(MAX_LONG / max(dispW, dispH).toFloat(), MAX_SHORT / min(dispW, dispH).toFloat()))
-        val w = even(dispW * scale)
-        val h = even(dispH * scale)
-        // Cap frame rate at 60: 120 fps footage would double the size for little visible benefit.
-        val srcFps = if (info.fps > 1f) info.fps else 30f
-        val fps = min(srcFps, 60f)
-        // Bits per pixel tuned for hardware H.264: ~11 Mbps at 1080p30, ~16 Mbps at 1080p60.
-        val fpsWeight = if (fps <= 30f) fps else 30f * sqrt(fps / 30f)
-        var bitrate = (w.toLong() * h * fpsWeight * BITS_PER_PIXEL).toInt().coerceAtLeast(1_500_000)
-        // Never inflate an already-H.264 source.
-        if (info.mime == MediaFormat.MIMETYPE_VIDEO_AVC && info.bitrate > 0) bitrate = min(bitrate, info.bitrate)
-        return Plan(w, h, fps.roundToInt(), srcFps > 60f, bitrate)
     }
 
     /** Transcode [source] into [output]. Returns a human-readable report. */
@@ -214,12 +219,14 @@ class Optimizer(private val context: Context, private val source: Uri, private v
     }
 
     /** Upload once so the editor can redraw without holding a hardware decoder. */
-    fun firstFrame(info: SourceInfo, frame: YuvTextures): ColorSetup = withDecoderRetry(info) { skip ->
+    suspend fun previewFrame(info: SourceInfo, frame: YuvTextures, timeUs: Long): ColorSetup = withDecoderRetry(info) { skip ->
         val extractor = MediaExtractor()
         try {
             openSource(extractor)
             val track = findTrack(extractor, "video/")!!
             extractor.selectTrack(track)
+            val target = extractor.sampleTime + timeUs
+            if (timeUs > 0) extractor.seekTo(target, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             val (dec, _) = createDecoder(extractor.getTrackFormat(track), info, skip)
             try {
                 dec.start()
@@ -227,15 +234,17 @@ class Optimizer(private val context: Context, private val source: Uri, private v
                 var eos = false
                 val deadline = android.os.SystemClock.elapsedRealtime() + 5000
                 while (!cancelled && android.os.SystemClock.elapsedRealtime() < deadline) {
+                    // Let the EGL thread redraw loaded samples while seeking through a long GOP.
+                    yield()
                     if (!eos) {
                         val input = dec.dequeueInputBuffer(0)
                         if (input >= 0) eos = !queueSample(dec, input, extractor)
                     }
-                    val output = dec.dequeueOutputBuffer(buffer, TIMEOUT_US)
+                    val output = dec.dequeueOutputBuffer(buffer, if (eos) TIMEOUT_US else 1_000L)
                     if (output < 0) continue
-                    if (buffer.size > 0) {
+                    if (buffer.size > 0 && buffer.presentationTimeUs >= target) {
                         val color = resolveColor(info, dec.outputFormat)
-                        checkNotNull(dec.getOutputImage(output)).use { frame.upload(it) }
+                        checkNotNull(dec.getOutputImage(output)).use { frame.upload(it, preview = true) }
                         return@withDecoderRetry color
                     }
                     dec.releaseOutputBuffer(output, false)
@@ -243,7 +252,7 @@ class Optimizer(private val context: Context, private val source: Uri, private v
                 }
                 error("No preview frame")
             } catch (e: Exception) {
-                if (cancelled) throw e
+                if (cancelled || e is CancellationException) throw e
                 throw DecoderStartFailure(dec.name, e)
             } finally {
                 dec.release()
@@ -430,7 +439,7 @@ class Optimizer(private val context: Context, private val source: Uri, private v
                                 image.close()
                             }
                             if (frames == 0) sampling = "${yuv.bitDepth}-bit ${if (yuv.bitDepth == 10) "P010" else "YUV 4:2:0"}, YUV→RGB in shader"
-                            renderer.draw(yuv, tone)
+                            renderer.draw(yuv, grade)
                             egl.swap(outputPts)
                             frames++
                             val now = System.currentTimeMillis()
@@ -467,7 +476,7 @@ class Optimizer(private val context: Context, private val source: Uri, private v
                 append("Decoder: $decoderNote\n")
                 append("Encoder: $encoderName → $producedProfile\n")
                 append("Decoded as: ${c.transfer} · ${standardName(c.standard)} · ${if (c.fullRange) "full" else "limited"}")
-                if (c.transfer == Transfer.HLG) append(" · white ${tone.white}% · knee ${tone.knee}%")
+                if (c.transfer == Transfer.HLG) append(" · white ${grade[Control.White]}% · knee ${grade[Control.Knee]}%")
                 if (c.transfer == Transfer.PQ) append(" · peak ${c.peakNits.toInt()} nits")
                 append("\nSampling: $sampling")
             }
@@ -636,17 +645,12 @@ class Optimizer(private val context: Context, private val source: Uri, private v
 
     private companion object {
         const val TIMEOUT_US = 10_000L
-        const val MAX_LONG = 1920
-        const val MAX_SHORT = 1080
-        const val BITS_PER_PIXEL = 0.18f
 
         val TEN_BIT_PROFILES = setOf(
             CodecProfileLevel.HEVCProfileMain10, CodecProfileLevel.HEVCProfileMain10HDR10, CodecProfileLevel.HEVCProfileMain10HDR10Plus,
             CodecProfileLevel.VP9Profile2, CodecProfileLevel.VP9Profile2HDR, CodecProfileLevel.VP9Profile2HDR10Plus,
             CodecProfileLevel.AV1ProfileMain10, CodecProfileLevel.AV1ProfileMain10HDR10, CodecProfileLevel.AV1ProfileMain10HDR10Plus,
         )
-
-        fun even(v: Float) = (v / 2f).roundToInt() * 2
 
         /** Smallest H.264 level that fits the plan's macroblock rate and bitrate (High profile limits). */
         fun avcLevel(plan: Plan): Int {

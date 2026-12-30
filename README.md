@@ -11,12 +11,23 @@ asks you to allow TG Prep to install apps.
 Flow: Gallery → Share → **TG Prep**. The app optimizes the video right away and opens Telegram's
 chat picker with the result. In Telegram, pick the top quality (1080p) → send.
 
-To adjust HLG footage, open TG Prep directly, pick a video and tap **HLG tone**. The editor
-shows the first frame with the same tone mapping used for export. Choose **Soft** (default),
-**Classic** (previous look) or **Bright**. Brightness scales scene light. A lower highlight
-threshold starts compressing bright areas sooner. **Reset preset** restores just that preset.
-**OK** saves each preset's adjustments and uses the selected one for future HLG videos,
-including Gallery shares. SDR and PQ are unaffected.
+Open TG Prep directly and pick a video to adjust the settings. **OK** saves them for future
+videos, including Gallery shares. **Cancel** discards changes.
+
+- **Appearance:** tap a thumbnail or swipe between samples from 5%, 25%, 50%, 75% and 95%
+  of the clip. Tap the preview to enlarge it. Hold to compare with neutral SDR output
+  (HDR is still tone-mapped). The preview uses the export shader with reduced-resolution
+  samples. Very short videos or clips without duration metadata may show fewer frames.
+- **Light** controls exposure, contrast, highlights, shadows and black point. **Color** adjusts warmth,
+  tint, saturation and vibrance. **Advanced** adds sharpening and, for HLG, reference
+  brightness and the highlight compression threshold. The histogram and near-black (blue)
+  and near-white (red) warnings are preview only.
+- Choose a preset and adjust it, or use **Save as preset** to name a copy. The original
+  **Soft** (default), **Classic** and **Bright** settings differ only in HLG tone mapping.
+  **Natural**, **Vivid**, **Cinematic**, **Portrait** and **Night** also adjust SDR and PQ.
+- **Output quality:** choose Compact, Balanced, High (default) or Maximum. The estimate
+  includes audio, but actual size varies with the footage and hardware encoder. Limit to
+  30 fps for smaller files or leave it off to preserve frame rates up to 60 fps.
 
 The screen is Material 3 Expressive (Jetpack Compose) in the wallpaper's colors, light or dark as the
 system is: a card with the preview and a badge that morphs with each step, a wavy progress bar,
@@ -89,8 +100,8 @@ app makes 1080p and you pick 1080p by hand.
   the first frame, the app tries the next one.
 - **Frames from the decoder** come as CPU-visible YUV images (P010 for 10-bit HDR when the
   decoder offers it, else 8-bit YUV 4:2:0), not through a Surface. Every decoded frame is
-  read in order. Only footage above 60 fps is intentionally thinned out. The Surface/SurfaceTexture path used before
-  could drop frames, which made 60 fps output stutter.
+  read in order. Only footage above the selected frame rate cap is thinned out. The old
+  Surface/SurfaceTexture path could drop frames, which made 60 fps output stutter.
 - **Render** (`Gl.kt`, GLES3):
   - The Y, U, and V planes are uploaded as plain byte textures. The shader rebuilds the exact
     8- or 10-bit code values and does YUV→RGB with the BT.2020/709/601 matrix and range from
@@ -108,12 +119,12 @@ app makes 1080p and you pick 1080p by hand.
     decode BT.709 video with the inverse of this curve, not gamma 2.4. Encoding with gamma 2.4
     made mid-tones look about 35% too bright on phones (18% gray shown as 25%).
   - BT.2020 SDR gets a linear-light gamut conversion to BT.709 without HDR tone mapping.
-    Other SDR sources pass through with only the YUV matrix conversion.
-- **Encode:** hardware H.264 High, VBR, 2 s GOP, no B-frames, tagged BT.709 limited range. Bitrate is
+    Other SDR sources use just the YUV matrix conversion unless adjustments are active.
+- **Encode:** hardware H.264 High, VBR, 2 s GOP, no B-frames, tagged BT.709 limited range. High targets
   0.18 bits per pixel with a weighting for frame rate: about 11 Mbps at 1080p30 and about 16 Mbps
   at 1080p60. It is never higher than the bitrate of a source that is already H.264. The frame
-  rate is capped at 60. Above 60 fps, the first frame in each 1/60 s interval is placed on
-  that interval’s timestamp. Slower clips keep their original presentation timestamps.
+  rate is capped at 60 or optionally 30. Above the cap, the first frame in each output
+  interval is placed on that interval's timestamp. Slower clips keep their original presentation timestamps.
 - **Mux:** MediaMuxer MP4 with the audio track copied as is. The result is shared through a
   read-only `content://dev.tgprep.out/…` provider. "Send to Telegram" targets Telegram directly
   (`org.telegram.messenger`, `…web`, `…beta`); long-press opens the system share sheet.
