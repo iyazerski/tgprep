@@ -229,6 +229,7 @@ class Renderer(
         GLES30.glUniform1i(loc("sU"), 1)
         GLES30.glUniform1i(loc("sV"), 2)
         GLES30.glUniform1i(loc("uTransfer"), color.transfer.ordinal)
+        GLES30.glUniform1i(loc("uWideSdr"), if (color.transfer == Transfer.SDR && color.standard == MediaFormat.COLOR_STANDARD_BT2020) 1 else 0)
         GLES30.glUniform1f(loc("uSrcPeak"), color.peakNits)
         GLES30.glUniform2f(loc("uTap"), tapX, tapY)
     }
@@ -430,6 +431,7 @@ vec3 signalAt(vec2 uv) {
          */
         private const val FRAGMENT_COMMON = """
 uniform int uTransfer;   // 0 = SDR, 1 = HLG, 2 = PQ
+uniform bool uWideSdr;
 uniform float uSrcPeak;  // PQ content peak, nits
 uniform vec2 uTap;       // 2x2 tap offset in texture units, 0 = single tap
 
@@ -479,10 +481,13 @@ float shoulder(float y) {
     return y <= knee ? y : knee + (1.0 - knee) * (1.0 - exp(-(y - knee) / (1.0 - knee)));
 }
 
-// HDR signal (BT.2020 R'G'B') -> linear BT.709 relative to SDR white, in [0, 1].
-vec3 hdrToSdrLinear(vec3 sig) {
+// BT.2020 R'G'B' -> linear BT.709 relative to SDR white, in [0, 1].
+vec3 toSdrLinear(vec3 sig) {
     vec3 rel;  // linear BT.2020, relative to SDR white
-    if (uTransfer == 1) {
+    if (uWideSdr) {
+        // Undo the SDR transfer before converting primaries, without HDR tone mapping.
+        rel = mix(sig / 4.5, pow((sig + 0.099) / 1.099, vec3(1.0 / 0.45)), step(0.081, sig));
+    } else if (uTransfer == 1) {
         vec3 scene = vec3(hlgInverseOetf(sig.r), hlgInverseOetf(sig.g), hlgInverseOetf(sig.b));
         rel = scene * (uTone.x / HLG_75_SCENE);
         float y = dot(K2020, rel);
@@ -504,7 +509,7 @@ vec3 hdrToSdrLinear(vec3 sig) {
 
 vec3 pixel(vec2 uv) {
     vec3 s = signalAt(uv);
-    return uTransfer == 0 ? s : hdrToSdrLinear(s);
+    return uTransfer == 0 && !uWideSdr ? s : toSdrLinear(s);
 }
 
 void main() {
@@ -515,7 +520,7 @@ void main() {
     } else {
         c = pixel(vTex);
     }
-    if (uTransfer != 0) {
+    if (uTransfer != 0 || uWideSdr) {
         c = mix(4.5 * c, 1.099 * pow(c, vec3(0.45)) - 0.099, step(0.018, c));
         float n = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
         c = clamp(c + (n - 0.5) / 255.0, 0.0, 1.0);

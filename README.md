@@ -89,7 +89,7 @@ app makes 1080p and you pick 1080p by hand.
   the first frame, the app tries the next one.
 - **Frames from the decoder** come as CPU-visible YUV images (P010 for 10-bit HDR when the
   decoder offers it, else 8-bit YUV 4:2:0), not through a Surface. Every decoded frame is
-  processed, in order, so none can be dropped. The Surface/SurfaceTexture path used before
+  read in order. Only footage above 60 fps is intentionally thinned out. The Surface/SurfaceTexture path used before
   could drop frames, which made 60 fps output stutter.
 - **Render** (`Gl.kt`, GLES3):
   - The Y, U, and V planes are uploaded as plain byte textures. The shader rebuilds the exact
@@ -107,11 +107,13 @@ app makes 1080p and you pick 1080p by hand.
   - Then the BT.709 OETF and dithering before 8-bit. Android's compositor and Apple's players
     decode BT.709 video with the inverse of this curve, not gamma 2.4. Encoding with gamma 2.4
     made mid-tones look about 35% too bright on phones (18% gray shown as 25%).
-  - SDR sources pass through with only the matrix conversion.
+  - BT.2020 SDR gets a linear-light gamut conversion to BT.709 without HDR tone mapping.
+    Other SDR sources pass through with only the YUV matrix conversion.
 - **Encode:** hardware H.264 High, VBR, 2 s GOP, no B-frames, tagged BT.709 limited range. Bitrate is
   0.18 bits per pixel with a weighting for frame rate: about 11 Mbps at 1080p30 and about 16 Mbps
   at 1080p60. It is never higher than the bitrate of a source that is already H.264. The frame
-  rate is capped at 60.
+  rate is capped at 60. Above 60 fps, the first frame in each 1/60 s interval is placed on
+  that interval’s timestamp. Slower clips keep their original presentation timestamps.
 - **Mux:** MediaMuxer MP4 with the audio track copied as is. The result is shared through a
   read-only `content://dev.tgprep.out/…` provider. "Send to Telegram" targets Telegram directly
   (`org.telegram.messenger`, `…web`, `…beta`); long-press opens the system share sheet.

@@ -70,7 +70,22 @@ data class SourceInfo(
 }
 
 /** Output decisions derived from the source. */
-data class Plan(val width: Int, val height: Int, val fps: Int, val frameIntervalUs: Long, val bitrate: Int)
+data class Plan(val width: Int, val height: Int, val fps: Int, val limitFps: Boolean, val bitrate: Int)
+
+/** Keep the first sample in each output interval. Empty intervals stay empty across capture gaps. */
+internal class FrameGrid(private val fps: Int) {
+    private var origin = Long.MIN_VALUE
+    private var lastSlot = -1L
+
+    fun timestamp(ptsUs: Long): Long? {
+        if (origin == Long.MIN_VALUE) origin = ptsUs
+        // Allow one microsecond for a source timestamp rounded down at a slot boundary.
+        val slot = (ptsUs - origin + 1) * fps / 1_000_000
+        if (slot <= lastSlot) return null
+        lastSlot = slot
+        return origin + (slot * 1_000_000 + fps / 2) / fps
+    }
+}
 
 class Optimizer(private val context: Context, private val source: Uri, private val tone: HlgTone = HlgTone()) {
 
@@ -112,6 +127,8 @@ class Optimizer(private val context: Context, private val source: Uri, private v
             // Android's MP4 extractor exposes the dvcC/dvvC box of Dolby Vision tracks as csd-2.
             val dv = if (isDv) f.getByteBuffer("csd-2")?.let(::parseDolbyVisionConfig) else null
             val dvProfile = if (isDv) dv?.first ?: f.intOrNull(MediaFormat.KEY_PROFILE)?.let(::dolbyVisionProfileNumber) else null
+            val tagged = transferOf(f.intOrNull(MediaFormat.KEY_COLOR_TRANSFER))
+            val baseTransfer = dv?.second?.let(::transferOfDvCompat)
             return SourceInfo(
                 mime = f.getString(MediaFormat.KEY_MIME)!!,
                 width = f.getInteger(MediaFormat.KEY_WIDTH),
@@ -120,7 +137,8 @@ class Optimizer(private val context: Context, private val source: Uri, private v
                 fps = f.numberOrNull(MediaFormat.KEY_FRAME_RATE)?.takeIf { it > 1f } ?: estimateFps(extractor, v),
                 durationUs = f.longOrNull(MediaFormat.KEY_DURATION) ?: 0,
                 bitrate = f.intOrNull(MediaFormat.KEY_BIT_RATE) ?: mmrBitrate ?: 0,
-                transfer = transferOf(f.intOrNull(MediaFormat.KEY_COLOR_TRANSFER)) ?: dv?.second?.let(::transferOfDvCompat),
+                // A backward-compatible HLG base layer may carry an SDR transfer tag.
+                transfer = tagged?.takeUnless { it == Transfer.SDR } ?: baseTransfer ?: tagged,
                 standard = f.intOrNull(MediaFormat.KEY_COLOR_STANDARD) ?: 0,
                 fullRange = f.intOrNull(MediaFormat.KEY_COLOR_RANGE) == MediaFormat.COLOR_RANGE_FULL,
                 peakNits = f.getByteBuffer(MediaFormat.KEY_HDR_STATIC_INFO)?.let(::parsePeakNits) ?: 1000f,
@@ -144,13 +162,12 @@ class Optimizer(private val context: Context, private val source: Uri, private v
         // Cap frame rate at 60: 120 fps footage would double the size for little visible benefit.
         val srcFps = if (info.fps > 1f) info.fps else 30f
         val fps = min(srcFps, 60f)
-        val intervalUs = if (srcFps > 61f) (1_000_000 / 60f).toLong() else 0L
         // Bits per pixel tuned for hardware H.264: ~11 Mbps at 1080p30, ~16 Mbps at 1080p60.
         val fpsWeight = if (fps <= 30f) fps else 30f * sqrt(fps / 30f)
         var bitrate = (w.toLong() * h * fpsWeight * BITS_PER_PIXEL).toInt().coerceAtLeast(1_500_000)
         // Never inflate an already-H.264 source.
         if (info.mime == MediaFormat.MIMETYPE_VIDEO_AVC && info.bitrate > 0) bitrate = min(bitrate, info.bitrate)
-        return Plan(w, h, fps.roundToInt(), intervalUs, bitrate)
+        return Plan(w, h, fps.roundToInt(), srcFps > 60f, bitrate)
     }
 
     /** Transcode [source] into [output]. Returns a human-readable report. */
@@ -327,7 +344,8 @@ class Optimizer(private val context: Context, private val source: Uri, private v
             var inputDone = false
             var decoderDone = false
             var encoderDone = false
-            var lastKeptUs = Long.MIN_VALUE
+            // Restarting the interval at each kept frame turns 90 fps into 45 instead of 60.
+            val grid = if (plan.limitFps) FrameGrid(plan.fps) else null
             var colorSetup: ColorSetup? = null
             var decoderOutFormat: MediaFormat? = null
             var lastProgress = 0L
@@ -395,9 +413,12 @@ class Optimizer(private val context: Context, private val source: Uri, private v
                         val eos = decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                         val pts = decInfo.presentationTimeUs
                         if (decInfo.size > 0) decodedFrames++
-                        val keep = decInfo.size > 0 &&
-                            (plan.frameIntervalUs == 0L || lastKeptUs == Long.MIN_VALUE || pts - lastKeptUs >= plan.frameIntervalUs - 2_000)
-                        if (keep) {
+                        val outputPts = when {
+                            decInfo.size == 0 -> null
+                            grid != null -> grid.timestamp(pts)
+                            else -> pts
+                        }
+                        if (outputPts != null) {
                             if (renderer == null) {
                                 colorSetup = resolveColor(info, decoderOutFormat ?: dec.outputFormat)
                                 renderer = Renderer(colorSetup, info.rotation, info.width, info.height, plan.width, plan.height)
@@ -410,8 +431,7 @@ class Optimizer(private val context: Context, private val source: Uri, private v
                             }
                             if (frames == 0) sampling = "${yuv.bitDepth}-bit ${if (yuv.bitDepth == 10) "P010" else "YUV 4:2:0"}, YUV→RGB in shader"
                             renderer.draw(yuv, tone)
-                            egl.swap(pts)
-                            lastKeptUs = pts
+                            egl.swap(outputPts)
                             frames++
                             val now = System.currentTimeMillis()
                             if (info.durationUs > 0 && now - lastProgress > 200) {
