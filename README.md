@@ -92,7 +92,7 @@ app makes 1080p and you pick 1080p by hand.
     own conversion.
   - Applies the rotation and downscales (with 4 taps when shrinking a lot).
   - HLG (phone cameras): scene-light conversion. Inverse OETF to scene light, scaled so HLG
-    reference white (75% signal) lands at 62% linear, then a smooth exponential shoulder above
+    reference white (75% signal) lands at 55% linear, then a smooth exponential shoulder above
     55% for highlights. An earlier display-light mapping (BT.2100 OOTF for 1000 nits, BT.2390 EETF
     to 203 nits) turned overcast skies flat white and made shadows too dark.
   - PQ: the EOTF with the mastering peak, then the BT.2390 EETF to 203-nit SDR white.

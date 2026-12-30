@@ -426,7 +426,7 @@ uniform float uSrcPeak;  // PQ content peak, nits
 uniform vec2 uTap;       // 2x2 tap offset in texture units, 0 = single tap
 
 const float SDR_WHITE = 203.0;
-const float HLG_WHITE = 0.62;           // linear SDR level for HLG reference white (75% signal)
+const float HLG_WHITE = 0.55;           // linear SDR level for HLG reference white (75% signal)
 const float HLG_75_SCENE = 0.26496256;  // HLG inverse OETF of 0.75
 const float SHOULDER = 0.55;            // linear luminance where highlight compression starts
 const vec3 K2020 = vec3(0.2627, 0.6780, 0.0593);
